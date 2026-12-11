@@ -1,0 +1,11 @@
+# Keep the build context limited to the app, static assets and exported models.
+.git
+.gitignore
+.venv/
+__pycache__/
+*.py[cod]
+*.log
+.DS_Store
+*.ipynb
+Activity recordings/
+features.csv

@@ -15,6 +15,21 @@ uvicorn main:app --host 0.0.0.0 --port 8000
 
 Open `http://localhost:8000` on the computer running the app. For the phone to reach it, use the computer's LAN IP/DNS name in the page and ensure both devices can communicate on that network. The app binds to all interfaces. Do not expose this unauthenticated development API directly to the public internet.
 
+## Run with Docker
+
+Build from this directory so the exported model files are included in the image:
+
+```bash
+docker build -t phyphox-activity-classifier:local .
+docker run --rm --name phyphox-activity-classifier \
+  --publish 8000:8000 \
+  --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+  --cap-drop=ALL --security-opt=no-new-privileges \
+  phyphox-activity-classifier:local
+```
+
+Open `http://localhost:8000` on the host. Enter its LAN IP or DNS name in the page for phyphox to reach it. The image includes a health check, runs as a non-root user, omits the build toolchain from the runtime stage, and uses one Uvicorn worker because the live prediction state is in memory. Rebuild the image after regenerating model artifacts.
+
 ## Export classifier artifacts
 
 Run all cells in `../time_domain_analysis.ipynb` and `../frequency_domain_analysis.ipynb`, including the final model export cell in each. The cells write joblib bundles under `models/time_domain/` and `models/frequency_domain/`. Restart the app after exporting. Each bundle contains a fitted estimator and exact ordered feature columns. Neural-network exports can be placed in `models/neural_network/` using the same bundle contract (an estimator implementing `predict`, feature column names, and a domain identifier); the UI and response schema already reserve a neural-network group.
