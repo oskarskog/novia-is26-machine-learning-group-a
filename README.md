@@ -1,7 +1,15 @@
 # Activity recognition
 
-`analysis.ipynb` reads accelerometer and gyroscope recordings, splits them into
-overlapping windows and extracts features per window (with the activity as a feature).
+Two notebooks read accelerometer and gyroscope recordings, split them into
+overlapping windows and classify the activity:
+
+- `time_domain_analysis.ipynb`: time-domain features per window (mean, standard deviation, skewness, ...),
+  PCA and classification.
+- `frequency_domain_analysis.ipynb`: features from the frequency spectrum only (dominant frequency,
+  spectral centroid, band powers, ...), PCA and classification.
+
+Both notebooks are self-contained and use the same windows and exclusions (`SAMPLE_LENGTH`, `OVERLAP` and
+`EXCLUDE_SEGMENTS` are defined in each notebook, so keep them in sync if you change them).
 
 ## Running in Google Colab
 
@@ -9,7 +17,7 @@ The notebook reads the recordings using the relative path `Activity recordings/`
 so that folder **must be in the Colab workspace** (the notebook's working
 directory, `/content` by default) before running it.
 
-1. Open `analysis.ipynb` in Colab.
+1. Open `time_domain_analysis.ipynb` or `frequency_domain_analysis.ipynb` in Colab.
 2. Upload the `Activity recordings` folder to the Colab workspace
    (Files pane → upload, or drag and drop it into `/content`).
    Alternatively, mount Google Drive and `%cd` into the folder that contains it.
@@ -19,7 +27,8 @@ Expected layout (the zips are read directly, do not unzip them):
 
 ```
 /content
-├── analysis.ipynb
+├── time_domain_analysis.ipynb
+├── frequency_domain_analysis.ipynb
 └── Activity recordings
     ├── Walking
     │   └── <person>.zip
@@ -35,7 +44,7 @@ is recycled, so they need to be uploaded again in a new session.
 
 ## Configuration
 
-Set at the top of the notebook:
+Set at the top of each notebook:
 
 - `SAMPLE_LENGTH`: window length in seconds
 - `OVERLAP`: overlap between consecutive windows in seconds
