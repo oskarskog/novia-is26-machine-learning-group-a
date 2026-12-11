@@ -50,3 +50,11 @@ Set at the top of each notebook:
 - `OVERLAP`: overlap between consecutive windows in seconds
 - `EXCLUDE_SEGMENTS`: time ranges per `(activity, person)` to discard
   (use `inspect_recording(activity, person)` to find them)
+
+## Live phyphox classifier
+
+`activity-classifier-app/` contains the live web app and API. Run the model-export
+cells at the end of both notebooks to refresh the bundled classifiers, then follow
+[the app README](activity-classifier-app/README.md) to install and start it. The app
+serves a phyphox experiment and QR code that POSTs new accelerometer-with-gravity
+and gyroscope samples every two seconds over the local network.

@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Phyphox Activity Classifier</title>
+<style>
+:root{color-scheme:light;--ink:#17243a;--muted:#607089;--blue:#2456d6;--line:#dce4ef;--bg:#f4f7fb}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,Segoe UI,sans-serif}
+main{max-width:980px;margin:36px auto;padding:0 20px}.card{background:white;border:1px solid var(--line);border-radius:16px;padding:24px;margin:18px 0;box-shadow:0 8px 26px #162c4d0b}
+h1{margin:0;font-size:30px}h2{font-size:20px;margin-top:0}.muted{color:var(--muted)}label{display:block;font-weight:650;margin:10px 0 6px}input{width:100%;padding:12px;border:1px solid #bac7d8;border-radius:9px;font:inherit}
+button{border:0;border-radius:9px;background:var(--blue);color:white;padding:11px 16px;font:inherit;font-weight:650;cursor:pointer;margin-top:12px}button:hover{filter:brightness(.93)}.grid{display:grid;grid-template-columns:1fr 240px;gap:22px;align-items:center}#qr{width:210px;height:210px;border:1px solid var(--line);border-radius:10px;padding:8px;display:none}.models{display:flex;gap:10px;flex-wrap:wrap}.pill{padding:5px 10px;background:#edf2fa;border-radius:999px;font-size:14px}.result{border-left:4px solid var(--blue);padding:10px 14px;margin:10px 0;background:#f7f9fd;border-radius:6px}.activity{font-size:21px;font-weight:750}.error{color:#a32222}.good{color:#18723b}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f4f7fb;padding:12px;border-radius:8px}@media(max-width:700px){.grid{grid-template-columns:1fr}#qr{width:190px;height:190px}}
+</style>
+</head>
+<body><main>
+<h1>Phyphox Activity Classifier</h1><p class="muted">Live activity recognition from 2-second accelerometer and gyroscope segments.</p>
+<section class="card grid"><div>
+<h2>Connect phyphox</h2><p class="muted">Enter the address this server is reachable at from your phone. The app/API must be running on the same Wi-Fi network or otherwise reachable.</p>
+<label for="host">Server host or IP</label><input id="host" autocomplete="url" placeholder="192.168.1.25 or classifier.example.org">
+<label for="port">Port</label><input id="port" type="number" value="8000" min="1" max="65535">
+<button id="makeQr">Show QR code</button><p id="connectError" class="error"></p>
+</div><div><img id="qr" alt="QR code to import the phyphox experiment"><p id="qrHint" class="muted">QR will appear here after entering a reachable address.</p></div></section>
+<section class="card"><h2>Model status</h2><p class="muted">Export models from the notebooks to <code>models/time_domain</code> and <code>models/frequency_domain</code>. Neural-network artifacts can be added under <code>models/neural_network</code>.</p><div id="models" class="models">Loading…</div><p id="modelNotice" class="muted"></p></section>
+<section class="card"><h2>Latest classification</h2><p id="liveStatus" class="muted">Waiting for a 2-second segment…</p><div id="predictions"></div></section>
+<section class="card"><h2>Push API</h2><p>Send one new segment every 2 seconds to <code>POST /api/segment</code>. Give each segment a strictly increasing <code>sequence</code>; duplicate or old segments are ignored.</p>
+<pre>{"session_id":"phone-1","sequence":1,"timestamp":12.0,"accelerometer_unit":"g","accelerometer":{"x":[...],"y":[...],"z":[...]},"gyroscope_unit":"rad/s","gyroscope":{"x":[...],"y":[...],"z":[...]}}</pre>
+<p class="muted">The generated phyphox experiment POSTs arrays with IDs acc_x, acc_y, acc_z, acc_t, gyro_x, gyro_y, gyro_z and gyro_t every 2 seconds. Its send buffers use keep=false so each request contains new samples only. The phyphox accelerometer includes gravity and reports m/s². The nested API accepts g or m/s² and converts g. Treat confidence as model output, not a calibrated probability.</p></section>
+</main>
+<script>
+const host=document.querySelector('#host'),port=document.querySelector('#port');
+if(location.hostname)host.value=location.hostname;
+document.querySelector('#makeQr').onclick=()=>{
+ const h=host.value.trim().replace(/^https?:\/\//,'').replace(/\/$/,'');
+ const p=Number(port.value); const err=document.querySelector('#connectError');
+ if(!h||/[\s/?#@]/.test(h)||!Number.isInteger(p)||p<1||p>65535){err.textContent='Enter a host/IP (no scheme or path) and a valid port.';return}
+ err.textContent='';
+ const base=`${location.protocol}//${h}:${p}`;
+ const experiment=`${base}/experiment.phyphox?target=${encodeURIComponent(base)}`;
+ const img=document.querySelector('#qr');img.src=`/api/qr.png?url=${encodeURIComponent(experiment)}`;img.style.display='block';
+ document.querySelector('#qrHint').textContent='Scan with phyphox to import the experiment and connect it to this app.';
+};
+async function refresh(){
+ try{
+  const [s,l]=await Promise.all([fetch('/api/status').then(r=>r.json()),fetch('/api/latest').then(r=>r.json())]);
+  const box=document.querySelector('#models');box.innerHTML='';
+  for(const [domain,names] of Object.entries(s.models)){
+    const el=document.createElement('span');el.className='pill';el.textContent=`${domain}: ${names.length?names.join(', '):'no models exported'}`;box.append(el);
+  }
+  document.querySelector('#modelNotice').textContent=s.model_errors.length?s.model_errors.join(' · '):'';
+  if(l.received_at){
+   document.querySelector('#liveStatus').textContent=`Session ${l.session_id}, sequence ${l.sequence ?? '—'}, ${l.sample_counts?.accelerometer ?? 0} accelerometer / ${l.sample_counts?.gyroscope ?? 0} gyroscope samples`;
+   const target=document.querySelector('#predictions');target.innerHTML='';
+   for(const [domain,items] of Object.entries(l.predictions||{})){
+    for(const [model,p] of Object.entries(items)){
+      const div=document.createElement('div');div.className='result';
+      div.innerHTML=`<strong>${domain.replaceAll('_',' ')} · ${model}</strong><br><span class="activity"></span> <span class="muted"></span>`;
+      div.querySelector('.activity').textContent=p.activity;
+      div.querySelector('.muted').textContent=p.confidence==null?'':'confidence '+(100*p.confidence).toFixed(1)+'%';target.append(div);
+    }
+   }
+   if(!target.children.length)target.innerHTML='<p class="muted">No exported models found for the received segment.</p>';
+  }
+ }catch(e){document.querySelector('#liveStatus').textContent='Cannot reach API status endpoint.'}
+}
+refresh();setInterval(refresh,1000);
+</script></body></html>

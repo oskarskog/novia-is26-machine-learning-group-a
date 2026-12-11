@@ -1,1 +1,5 @@
 Activity recordings/
+activity-classifier-app/.venv/
+activity-classifier-app/models
+__pycache__/
+*.py[cod]
