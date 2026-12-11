@@ -7,14 +7,15 @@ import math
 import os
 import re
 import threading
-import xml.etree.ElementTree as ET
 import time
+import xml.etree.ElementTree as ET
+from collections import deque
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import joblib
 import numpy as np
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -32,13 +33,19 @@ app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 models: dict[str, list[dict[str, Any]]] = {"time_domain": [], "frequency_domain": [], "neural_network": []}
 model_errors: list[str] = []
 latest: dict[str, Any] = {"updated_at": None, "segment_id": None, "predictions": {}, "sample_counts": {}}
+selected_domain: Literal["time_domain", "frequency_domain"] = "time_domain"
+selected_model: str | None = None
 last_sequence: dict[str, int] = {}
 last_fingerprint: dict[str, str] = {}
+sensor_history: dict[str, deque[dict[str, float]]] = {
+    "accelerometer": deque(maxlen=4000),
+    "gyroscope": deque(maxlen=4000),
+}
 state_lock = threading.Lock()
 
 
 def load_models() -> None:
-    for path in MODEL_ROOT.rglob("*.joblib"):
+    for path in sorted(MODEL_ROOT.rglob("*.joblib")):
         try:
             artifact = joblib.load(path)
             if not isinstance(artifact, dict) or "estimator" not in artifact or "feature_columns" not in artifact:
@@ -52,6 +59,22 @@ def load_models() -> None:
 
 
 load_models()
+for domain_models in models.values():
+    domain_models.sort(key=lambda model: model.get("model_name", model["filename"]).casefold())
+selected_model = next(
+    (model.get("model_name", model["filename"]) for model in models["time_domain"]
+     if model.get("model_name") == "Logistic regression"),
+    models["time_domain"][0].get("model_name", models["time_domain"][0]["filename"])
+    if models["time_domain"] else None,
+)
+
+
+class DomainSelection(BaseModel):
+    domain: Literal["time_domain", "frequency_domain"]
+
+
+class ModelSelection(BaseModel):
+    model_name: str = Field(min_length=1, max_length=100)
 
 
 class SegmentPayload(BaseModel):
@@ -136,9 +159,12 @@ def _frequency_features(
     return out
 
 
-def _predict(domain: str, features: dict[str, float]) -> dict[str, Any]:
+def _predict(domain: str, features: dict[str, float], model_name: str | None) -> dict[str, Any]:
     result = {}
     for artifact in models.get(domain, []):
+        artifact_name = artifact.get("model_name", artifact["filename"])
+        if model_name is not None and artifact_name != model_name:
+            continue
         columns = artifact["feature_columns"]
         try:
             row = np.asarray([[features[name] for name in columns]], dtype=float)
@@ -150,7 +176,7 @@ def _predict(domain: str, features: dict[str, float]) -> dict[str, Any]:
                 class_names = [str(x) for x in estimator.classes_]
                 prediction["confidence"] = float(np.max(probs))
                 prediction["probabilities"] = {name: float(p) for name, p in zip(class_names, probs)}
-            result[artifact.get("model_name", artifact["filename"])] = prediction
+            result[artifact_name] = prediction
         except KeyError as exc:
             model_errors.append(f"{artifact['filename']}: feature missing {exc}")
         except Exception as exc:
@@ -165,18 +191,73 @@ def home():
 
 @app.get("/api/status")
 def status():
+    with state_lock:
+        domain = selected_domain
+        model_name = selected_model
+        current_latest = dict(latest)
     return {
-        "models": {domain: [m.get("model_name", m["filename"]) for m in entries]
-                   for domain, entries in models.items()},
+        "models": {name: [m.get("model_name", m["filename"]) for m in entries]
+                   for name, entries in models.items()},
         "model_errors": model_errors[-10:],
         "sample_length_seconds": SAMPLE_LENGTH,
-        "latest": latest,
+        "selected_domain": domain,
+        "selected_model": model_name,
+        "latest": current_latest,
     }
+
+
+@app.post("/api/settings/domain")
+def set_domain(selection: DomainSelection):
+    global selected_domain, selected_model
+    with state_lock:
+        selected_domain = selection.domain
+        available = [model.get("model_name", model["filename"]) for model in models[selected_domain]]
+        if selected_model not in available:
+            selected_model = next(
+                (name for name in available if name == "Logistic regression"),
+                available[0] if available else None,
+            )
+        latest["predictions"] = {}
+        latest["active_domain"] = selected_domain
+        latest["active_model"] = selected_model
+    return {"selected_domain": selected_domain, "selected_model": selected_model}
+
+
+@app.post("/api/settings/model")
+def set_model(selection: ModelSelection):
+    global selected_model
+    with state_lock:
+        available = [model.get("model_name", model["filename"]) for model in models[selected_domain]]
+        if selection.model_name not in available:
+            raise HTTPException(422, f"Model {selection.model_name!r} is not available for {selected_domain}")
+        selected_model = selection.model_name
+        latest["predictions"] = {}
+        latest["active_model"] = selected_model
+    return {"selected_domain": selected_domain, "selected_model": selected_model}
 
 
 @app.get("/api/latest")
 def get_latest():
     return latest
+
+
+@app.get("/api/history")
+def get_history(
+    seconds: float = Query(default=10.0, ge=1.0, le=60.0),
+    max_points: int = Query(default=300, ge=20, le=1000),
+):
+    """Return a bounded rolling history of raw axes for the live UI charts."""
+    now = time.time()
+    cutoff = now - seconds
+    with state_lock:
+        history = {}
+        for sensor_name, entries in sensor_history.items():
+            recent = [item for item in entries if cutoff <= item["time"] <= now]
+            if len(recent) > max_points:
+                indices = np.linspace(0, len(recent) - 1, max_points, dtype=int)
+                recent = [recent[index] for index in indices]
+            history[sensor_name] = recent
+    return {"window_seconds": seconds, "now": now, **history}
 
 
 async def _classify_body(body: dict[str, Any], request: Request):
@@ -240,20 +321,38 @@ async def _classify_body(body: dict[str, Any], request: Request):
 
     acc_t = timestamps_for("acc_t", "accelerometer", len(ax))
     gyro_t = timestamps_for("gyro_t", "gyroscope", len(gx))
-    feature_map: dict[str, float] = {}
-    feature_map.update(_extract_time_features(acc_mag, "Accelerometer"))
-    feature_map.update(_extract_time_features(gyro_mag, "Gyroscope"))
-    feature_map.update(_frequency_features(acc_mag, "Accelerometer", acc_t))
-    feature_map.update(_frequency_features(gyro_mag, "Gyroscope", gyro_t))
+    received_at = time.time()
 
-    predictions = {domain: _predict(domain, feature_map)
-                   for domain in ("time_domain", "frequency_domain", "neural_network")}
+    def sample_times(timestamps: np.ndarray | None, count: int) -> np.ndarray:
+        if timestamps is None:
+            return received_at - SAMPLE_LENGTH + np.arange(count) * (SAMPLE_LENGTH / count)
+        # Sensor timestamps are relative to the experiment clock; align the newest sample
+        # to request arrival so accelerometer and gyro share a live 10-second time axis.
+        return received_at - (timestamps[-1] - timestamps)
+
+    acc_sample_times = sample_times(acc_t, len(ax))
+    gyro_sample_times = sample_times(gyro_t, len(gx))
+    with state_lock:
+        domain_for_segment = selected_domain
+        model_for_segment = selected_model
+
+    feature_map: dict[str, float] = {}
+    if domain_for_segment == "time_domain":
+        feature_map.update(_extract_time_features(acc_mag, "Accelerometer"))
+        feature_map.update(_extract_time_features(gyro_mag, "Gyroscope"))
+    else:
+        feature_map.update(_frequency_features(acc_mag, "Accelerometer", acc_t))
+        feature_map.update(_frequency_features(gyro_mag, "Gyroscope", gyro_t))
+
+    predictions = {domain_for_segment: _predict(domain_for_segment, feature_map, model_for_segment)}
     result = {
         "accepted": True,
         "session_id": payload.session_id,
         "sequence": payload.sequence,
         "timestamp": payload.timestamp,
-        "received_at": time.time(),
+        "active_domain": domain_for_segment,
+        "active_model": model_for_segment,
+        "received_at": received_at,
         "sample_counts": {"accelerometer": len(ax), "gyroscope": len(gx)},
         "predictions": predictions,
     }
@@ -264,6 +363,14 @@ async def _classify_body(body: dict[str, Any], request: Request):
                 return {"accepted": False, "duplicate": True, "last_sequence": previous}
             last_sequence[payload.session_id] = payload.sequence
         last_fingerprint[payload.session_id] = fingerprint
+        for sensor_name, sample_time, xs, ys, zs in (
+            ("accelerometer", acc_sample_times, ax, ay, az),
+            ("gyroscope", gyro_sample_times, gx, gy, gz),
+        ):
+            sensor_history[sensor_name].extend(
+                {"time": float(t), "x": float(x), "y": float(y), "z": float(z)}
+                for t, x, y, z in zip(sample_time, xs, ys, zs)
+            )
         latest.update(result)
     return result
 

@@ -32,7 +32,7 @@ Open `http://localhost:8000` on the host. Enter its LAN IP or DNS name in the pa
 
 ## Export classifier artifacts
 
-Run all cells in `../time_domain_analysis.ipynb` and `../frequency_domain_analysis.ipynb`, including the final model export cell in each. The cells write joblib bundles under `models/time_domain/` and `models/frequency_domain/`. Restart the app after exporting. Each bundle contains a fitted estimator and exact ordered feature columns. Neural-network exports can be placed in `models/neural_network/` using the same bundle contract (an estimator implementing `predict`, feature column names, and a domain identifier); the UI and response schema already reserve a neural-network group.
+Run all cells in `../time_domain_analysis.ipynb` and `../frequency_domain_analysis.ipynb`, including the final model export cell in each. The cells write joblib bundles under `models/time_domain/` and `models/frequency_domain/`. Restart the app after exporting. Each bundle contains a fitted estimator and exact ordered feature columns. The SVM uses a five-fold sigmoid calibration pipeline so it exposes `predict_proba` for the UI's confidence display; regenerate the SVM bundles if you change the SVM definition. Neural-network exports can be placed in `models/neural_network/` using the same bundle contract (an estimator implementing `predict`, feature column names, and a domain identifier); the UI and response schema already reserve a neural-network group.
 
 The runtime endpoint accepts one segment at a time. The generated phyphox experiment posts flat arrays to `/api/phyphox`; a direct client can use the nested `/api/segment` form:
 
@@ -53,7 +53,7 @@ Content-Type: application/json
 }
 ```
 
-Each axis array contains samples collected during that two-second interval. The nested endpoint converts acceleration from g to m/s² when requested; phyphox's accelerometer-with-gravity output is already in m/s². The phyphox experiment clears each sent buffer, and the API also ignores exact duplicate payloads. The nested endpoint supports a monotonically increasing `sequence` per session. Latest predictions are available at `GET /api/latest`; `GET /api/status` reports loaded models.
+Each axis array contains samples collected during that two-second interval. The nested endpoint converts acceleration from g to m/s² when requested; phyphox's accelerometer-with-gravity output is already in m/s². The phyphox experiment clears each sent buffer, and the API also ignores exact duplicate payloads. The nested endpoint supports a monotonically increasing `sequence` per session. Use `POST /api/settings/domain` with `{"domain":"time_domain"}` or `{"domain":"frequency_domain"}` to choose the feature family. Use `POST /api/settings/model` with `{"model_name":"Random forest"}` (or another loaded model name) to choose the classifier. The UI selectors call these endpoints; selections apply to subsequent segments and reset to time domain / logistic regression when the server restarts. The Classification view plots accelerometer and gyroscope x/y/z samples over a rolling 10-second window; the live indicator pulses on each batch and returns to idle when data stops arriving. `GET /api/history?seconds=10&max_points=300` provides the downsampled chart history. Latest predictions are available at `GET /api/latest`; `GET /api/status` reports loaded models and the active domain.
 
 ## Phyphox experiment / QR
 
